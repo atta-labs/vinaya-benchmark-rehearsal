@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+# >>> vinaya:managed:pre-commit >>>
+# Vinaya commit-time gate. Runs the deterministic checks over your staged
+# diff before the commit lands.
+VINAYA_HOST=hook npx --yes -p @attalabs/vinaya@0.50.0 vinaya-check --all --diff-only --local --skip-full || { echo "vinaya pre-commit: the checks step stopped this commit — its findings are printed above; with none above it did not start, so install the dependencies and try again" >&2; exit 1; }
+# <<< vinaya:managed:pre-commit <<<
