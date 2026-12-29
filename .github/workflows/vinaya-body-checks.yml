@@ -61,6 +61,16 @@ jobs:
       issues: read
       pull-requests: read
     steps:
+      - name: Serve the unpublished Vinaya packages (test only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/packages"
+          gh release download test-packages-0.51.0 -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/packages"
+          nohup node "$RUNNER_TEMP/packages/serve.mjs" "$RUNNER_TEMP/packages" > "$RUNNER_TEMP/serve.log" 2>&1 &
+          echo "npm_config_registry=http://127.0.0.1:4873" >> "$GITHUB_ENV"
+          sleep 2
+
       - name: Record the GraphQL budget at job start
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -156,6 +166,16 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      - name: Serve the unpublished Vinaya packages (test only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/packages"
+          gh release download test-packages-0.51.0 -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/packages"
+          nohup node "$RUNNER_TEMP/packages/serve.mjs" "$RUNNER_TEMP/packages" > "$RUNNER_TEMP/serve.log" 2>&1 &
+          echo "npm_config_registry=http://127.0.0.1:4873" >> "$GITHUB_ENV"
+          sleep 2
+
       - name: Require the pull request read
         env:
           READ_RESULT: ${{ needs.vinaya-forge-read.result }}
@@ -233,6 +253,16 @@ jobs:
       issues: read
       pull-requests: read
     steps:
+      - name: Serve the unpublished Vinaya packages (test only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/packages"
+          gh release download test-packages-0.51.0 -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/packages"
+          nohup node "$RUNNER_TEMP/packages/serve.mjs" "$RUNNER_TEMP/packages" > "$RUNNER_TEMP/serve.log" 2>&1 &
+          echo "npm_config_registry=http://127.0.0.1:4873" >> "$GITHUB_ENV"
+          sleep 2
+
       - name: Require the pull request read
         env:
           READ_RESULT: ${{ needs.vinaya-forge-read.result }}
