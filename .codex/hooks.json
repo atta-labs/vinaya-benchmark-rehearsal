@@ -1,0 +1,84 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx --yes -p @attalabs/vinaya-log-sdk@0.51.0 vinaya-log hook codex"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx --yes -p @attalabs/vinaya-log-sdk@0.51.0 vinaya-log hook codex"
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx --yes -p @attalabs/vinaya-log-sdk@0.51.0 vinaya-log hook codex"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx --yes -p @attalabs/vinaya-log-sdk@0.51.0 vinaya-log hook codex"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx --yes -p @attalabs/vinaya-log-sdk@0.51.0 vinaya-log hook codex"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx --yes -p @attalabs/vinaya-log-sdk@0.51.0 vinaya-log hook codex"
+          }
+        ]
+      }
+    ],
+    "PostModelRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx --yes -p @attalabs/vinaya-log-sdk@0.51.0 vinaya-log hook codex"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx --yes -p @attalabs/vinaya-log-sdk@0.51.0 vinaya-log hook codex"
+          }
+        ]
+      }
+    ]
+  }
+}

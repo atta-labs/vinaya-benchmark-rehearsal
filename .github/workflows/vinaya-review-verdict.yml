@@ -1,0 +1,241 @@
+# Managed by Vinaya — created by `vinaya init`. `vinaya upgrade` regenerates it; `vinaya eject` removes it.
+#
+# The verdict-comment half of the review gate. A reviewer's verdict arrives
+# as a PR comment (`VERDICT: APPROVE` / `VERDICT: PASS`), which fires
+# GitHub's `issue_comment` event — an event the required PR-event
+# workflow cannot receive. This workflow evaluates the gate on that comment
+# and, when the evaluation is clean, RE-RUNS the required workflow so its
+# check goes green natively with no manual rerun. (Writing check-run
+# conclusions directly is no longer possible: GitHub's 2025-02-12 change
+# restricts check-run updates to the owning workflow — re-running is the
+# supported channel.)
+#
+# Privilege split, deliberate: `evaluate` executes only the default branch's
+# trusted gate code and holds NO write permission; `retrigger` holds
+# `actions: write` but checks out and executes nothing. Neither job checks
+# out or executes pull-request content.
+name: Vinaya Review Gate (on verdict)
+
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  evaluate:
+    name: vinaya review gate (verdict check)
+    if: github.event.issue.pull_request != null && contains(github.event.comment.body, 'VERDICT')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      checks: read
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      sha: ${{ steps.pr.outputs.sha }}
+    steps:
+      - name: Record the GraphQL budget at job start
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api rate_limit --jq '"GraphQL budget at job start: \(.resources.graphql.used) used of \(.resources.graphql.limit), resets at \(.resources.graphql.reset | todate)"' >> "$GITHUB_STEP_SUMMARY" || echo "GraphQL budget at job start: unreadable" >> "$GITHUB_STEP_SUMMARY"
+      - name: Read the pull request over REST
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -o pipefail
+          RAW="$RUNNER_TEMP/vinaya-forge-snapshot/raw"
+          mkdir -p "$RAW"
+          fail_read() {
+            echo "::error::Reading $1 over the REST API failed: $(cat "$RAW/read-error.txt" 2>/dev/null)" >&2
+            gh api rate_limit --jq '.resources as $r | "::error::GitHub REST (core) budget: \($r.core.remaining) of \($r.core.limit) left, resets at \($r.core.reset | todate)\(if $r.core.remaining == 0 then " - spent, so GitHub rate-limited this read" else "" end); GraphQL budget: \($r.graphql.remaining) of \($r.graphql.limit) left, resets at \($r.graphql.reset | todate)\(if $r.graphql.remaining == 0 then " - spent" else "" end)."' >&2 || echo "::error::The token budget could not be read either." >&2
+            exit 1
+          }
+          gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" > "$RAW/pull.json" 2> "$RAW/read-error.txt" || fail_read "pull request #$PR_NUMBER"
+          gh api --paginate --slurp "repos/{owner}/{repo}/issues/$PR_NUMBER/comments?per_page=100" > "$RAW/pull-comments.json" 2> "$RAW/read-error.txt" || fail_read "pull request #$PR_NUMBER's comments"
+      # issue_comment payloads carry no PR head SHA — resolve it, from the REST
+      # read just above, for immutable run identity only. It never selects
+      # executable code.
+      - name: Resolve PR head
+        id: pr
+        run: |
+          NUMBER="${{ github.event.issue.number }}"
+          SHA=$(jq -r '.head.sha' "$RUNNER_TEMP/vinaya-forge-snapshot/raw/pull.json")
+          echo "number=$NUMBER" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          # issue_comment already sources workflows from the default branch;
+          # make the trusted code checkout explicit too.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Write the forge snapshot
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          npx --yes -p @attalabs/vinaya@0.51.0 vinaya-pr-snapshot --dir "$RUNNER_TEMP/vinaya-forge-snapshot"
+      - name: Review gate (verdict evaluation)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Same wiring as the required workflow: PR_NUMBER is what makes
+          # the adapter evaluate instead of no-op'ing as "local dev".
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          # The run's forge snapshot (`lib/forge-snapshot.ts`): the checks read
+          # the pull request and its task Issue from it instead of reading the
+          # forge for them again. Set on this step only.
+          VINAYA_FORGE_SNAPSHOT_DIR: ${{ runner.temp }}/vinaya-forge-snapshot
+          PR_BODY_FILE: ${{ runner.temp }}/vinaya-forge-snapshot/body.md
+        run: npx --yes -p @attalabs/vinaya@0.51.0 vinaya-check review-gate
+      - name: Record the GraphQL budget at job end
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api rate_limit --jq '"GraphQL budget at job end: \(.resources.graphql.used) used of \(.resources.graphql.limit), resets at \(.resources.graphql.reset | todate)"' >> "$GITHUB_STEP_SUMMARY" || echo "GraphQL budget at job end: unreadable" >> "$GITHUB_STEP_SUMMARY"
+      # When this job failed, print its own token budgets on one line for
+      # the review loop (`harness/processes/vinaya-strict/loops/dev-review/loop.md`). Reading them spends none.
+      - name: Report this job's GitHub token budget
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api rate_limit --jq '.resources as $r | "vinaya-budget: exhausted=\(if $r.core.remaining == 0 then "core" elif $r.graphql.remaining == 0 then "graphql" else "none" end) core_remaining=\($r.core.remaining) core_reset=\($r.core.reset) graphql_remaining=\($r.graphql.remaining) graphql_reset=\($r.graphql.reset)"' || true
+
+  # Executes nothing; consumes only the evaluator's outputs.
+  #
+  # Fires on EITHER verdict. The required check stores a conclusion, and that
+  # stored conclusion — not this job's result — is what guards the merge
+  # button. Running only on a clean evaluation makes the gate one-way: it can
+  # turn the check green on an approval but never turn it red again on a
+  # later rejection, leaving a stale green until someone pushes.
+  retrigger:
+    name: vinaya review gate (retrigger)
+    if: ${{ !cancelled() && needs.evaluate.result != 'skipped' }}
+    needs: evaluate
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Record the GraphQL budget at job start
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api rate_limit --jq '"GraphQL budget at job start: \(.resources.graphql.used) used of \(.resources.graphql.limit), resets at \(.resources.graphql.reset | todate)"' >> "$GITHUB_STEP_SUMMARY" || echo "GraphQL budget at job start: unreadable" >> "$GITHUB_STEP_SUMMARY"
+      - name: Re-run the required review gate for this branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ needs.evaluate.outputs.number }}
+          HEAD_SHA: ${{ needs.evaluate.outputs.sha }}
+        run: |
+          if [ -z "$PR_NUMBER" ]; then
+            echo "No PR number resolved (the evaluate job failed before resolving it) - nothing to re-run."
+            exit 0
+          fi
+          # Same guard, same producer: an empty SHA would make the selection
+          # below match nothing and silently skip the rerun a verdict just
+          # earned. Say so instead.
+          if [ -z "$HEAD_SHA" ]; then
+            echo "No head SHA resolved (the evaluate job failed before resolving it) - nothing to re-run."
+            exit 0
+          fi
+          # pull_request_target runs execute at the DEFAULT branch SHA, so a
+          # run's head_sha cannot identify the PR commit. GitHub's nested
+          # pull_requests snapshot is also not immutable: an old rerun can
+          # expose the PR's current head. The required workflow therefore
+          # records PR number + head SHA in run-name at creation, and this
+          # query matches that immutable display_title exactly.
+          set -o pipefail
+          RUN_TITLE="Vinaya Review Gate PR #$PR_NUMBER @ $HEAD_SHA"
+          # Prints "<id> <status> <conclusion> <created_at>" of the run with the
+          # highest id for this title, or nothing. $1 narrows the query. No run
+          # is left out for its state: two runs of one head cancel each other,
+          # so starting any run but the newest can leave the newest cancelled
+          # and the pull request blocked. A run already going is found too, and
+          # its start is declined.
+          newest_run() {
+            gh api --paginate \
+              "repos/${{ github.repository }}/actions/workflows/vinaya-review.yml/runs?event=pull_request_target&per_page=100$1" \
+              | jq -sr --arg title "$RUN_TITLE" '
+                  [.[].workflow_runs[]
+                   | select(.display_title == $title)
+                   | select(.event == "pull_request_target")]
+                  | max_by(.id) // empty
+                  | "\(.id) \(.status) \(.conclusion // "none") \(.created_at)"'
+          }
+          # Two verdict comments landing together run two retriggers in
+          # parallel (this workflow has no concurrency group, deliberately —
+          # a queued retrigger is a delayed one). Both can select the same
+          # run, and the loser's start is declined. That is the mechanism
+          # working, not a failure worth reddening the step over; a real
+          # 403 or an expired run still surfaces in the log.
+          start_again() {
+            gh run rerun "$1" --repo "${{ github.repository }}" || echo "Run $1 could not be started again: rerun declined (already going, or too old)."
+          }
+          if ! NEWEST=$(newest_run); then
+            echo "::error::The list of vinaya-review.yml runs could not be read - nothing was started again."
+            exit 1
+          fi
+          if [ -z "$NEWEST" ]; then
+            echo "No pull_request_target run of vinaya-review.yml for PR #$PR_NUMBER at $HEAD_SHA - nothing to re-run."
+            exit 0
+          fi
+          read -r RUN_ID STATUS CONCLUSION CREATED <<< "$NEWEST"
+          echo "Re-running vinaya-review.yml run $RUN_ID for PR #$PR_NUMBER at $HEAD_SHA: it has the highest id of this head's runs (status $STATUS, conclusion $CONCLUSION)."
+          start_again "$RUN_ID"
+          # A run that began in the same seconds (an edit of the pull request's
+          # text) can be cancelled by the start above. Look again: at most six
+          # readings, and at most one more start.
+          # These readings ask only for runs created since the chosen one, which
+          # includes it and every newer run: paging the whole history each time
+          # would spend the job token's hourly request budget.
+          SINCE="&created=%3E%3D$CREATED"
+          for READING in 1 2 3 4 5 6; do
+            sleep 10
+            if ! NEWEST=$(newest_run "$SINCE"); then
+              echo "::warning::Reading $READING of 6: the list of vinaya-review.yml runs could not be read."
+              continue
+            fi
+            ID=""
+            read -r ID STATUS CONCLUSION _ <<< "$NEWEST" || true
+            if [ "$ID" = "$RUN_ID" ]; then
+              echo "Run $RUN_ID is still the newest - done."
+              exit 0
+            fi
+            if [ -z "$ID" ] || [ "$ID" -lt "$RUN_ID" ]; then
+              echo "Reading $READING of 6: the list does not show run $RUN_ID."
+              continue
+            fi
+            if [ "$STATUS" != "completed" ]; then
+              echo "Reading $READING of 6: a newer run $ID has appeared and has not ended (status $STATUS)."
+              continue
+            fi
+            if [ "$CONCLUSION" = "cancelled" ]; then
+              echo "Re-running run $ID: it is newer than run $RUN_ID and ended cancelled. This is the last start."
+              start_again "$ID"
+              exit 0
+            fi
+            echo "A newer run $ID ended with conclusion $CONCLUSION - leaving it alone."
+            exit 0
+          done
+          echo "::warning::Stopping after 6 readings without seeing how the newest run ended - nothing more is started."
+      - name: Record the GraphQL budget at job end
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api rate_limit --jq '"GraphQL budget at job end: \(.resources.graphql.used) used of \(.resources.graphql.limit), resets at \(.resources.graphql.reset | todate)"' >> "$GITHUB_STEP_SUMMARY" || echo "GraphQL budget at job end: unreadable" >> "$GITHUB_STEP_SUMMARY"
+      # When this job failed, print its own token budgets on one line for
+      # the review loop (`harness/processes/vinaya-strict/loops/dev-review/loop.md`). Reading them spends none.
+      - name: Report this job's GitHub token budget
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api rate_limit --jq '.resources as $r | "vinaya-budget: exhausted=\(if $r.core.remaining == 0 then "core" elif $r.graphql.remaining == 0 then "graphql" else "none" end) core_remaining=\($r.core.remaining) core_reset=\($r.core.reset) graphql_remaining=\($r.graphql.remaining) graphql_reset=\($r.graphql.reset)"' || true
